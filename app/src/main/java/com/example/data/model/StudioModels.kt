@@ -1,10 +1,7 @@
 package com.example.data.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
+import androidx.room.Entity
+import androidx.room.PrimaryKey
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -137,11 +134,9 @@ enum class TransactionCategory(val value: String, val labelVi: String) {
     }
 }
 
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "bookings")
 data class Booking(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    @PrimaryKey val id: String = "",
     val title: String = "",
     val clientName: String = "",
     val clientPhone: String = "",
@@ -154,15 +149,13 @@ data class Booking(
     val paymentStatus: String = PaymentStatus.UNPAID.value,
     val status: String = BookingStatus.PENDING.value,
     val notes: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "rooms")
 data class StudioRoom(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    @PrimaryKey val id: String = "",
     val name: String = "",
     val category: String = RoomCategory.MULTIPURPOSE.value,
     val hourlyRate: Long = 0L,
@@ -170,15 +163,13 @@ data class StudioRoom(
     val status: String = RoomStatus.AVAILABLE.value,
     val amenities: List<String> = emptyList(),
     val notes: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "equipment")
 data class EquipmentItem(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    @PrimaryKey val id: String = "",
     val name: String = "",
     val category: String = EquipmentCategory.CAMERA.value,
     val serialCode: String = "",
@@ -186,37 +177,33 @@ data class EquipmentItem(
     val quantity: Long = 1L,
     val status: String = EquipmentStatus.READY.value,
     val notes: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "clients")
 data class ClientRecord(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    @PrimaryKey val id: String = "",
     val name: String = "",
     val phone: String = "",
     val email: String = "",
     val tier: String = ClientTier.NEW.value,
     val notes: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "transactions")
 data class FinanceTransaction(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    @PrimaryKey val id: String = "",
     val title: String = "",
     val type: String = TransactionType.INCOME.value,
     val category: String = TransactionCategory.BOOKING.value,
     val amount: Long = 0L,
     val dateText: String = "",
     val notes: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
 )
 
 data class DashboardSummary(

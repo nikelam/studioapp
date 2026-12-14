@@ -1,7 +1,8 @@
 package com.example.data.repository
 
 import android.content.Context
-import com.example.R
+import com.example.data.local.StudioDao
+import com.example.data.local.StudioDatabase
 import com.example.data.model.Booking
 import com.example.data.model.BookingStatus
 import com.example.data.model.ClientRecord
@@ -17,539 +18,310 @@ import com.example.data.model.ServiceType
 import com.example.data.model.StudioRoom
 import com.example.data.model.TransactionCategory
 import com.example.data.model.TransactionType
-import com.example.data.remote.OperationType
-import com.example.data.remote.handleFirestoreError
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
+import java.util.UUID
 
 class StudioRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val dao: StudioDao
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        StudioDatabase.getInstance(context).studioDao()
     )
 
-    private fun requireUserId(expectedUserId: String): String {
-        val uid = auth.currentUser?.uid
-            ?: throw IllegalStateException("Vui lòng đăng nhập Google trước khi thao tác dữ liệu.")
-        check(uid == expectedUserId) { "Phiên đăng nhập đã thay đổi; từ chối ghi chéo tài khoản." }
-        return uid
-    }
+    fun observeBookings(): Flow<List<Booking>> = dao.observeBookings()
 
-    private fun <T> observeCollection(
-        userId: String,
-        collectionName: String,
-        clazz: Class<T>
-    ): Flow<List<T>> {
-        if (userId.isBlank() || auth.currentUser?.uid != userId) return emptyFlow()
-        val path = "users/$userId/$collectionName"
-        return db.collection("users").document(userId).collection(collectionName)
-            .snapshots()
-            .map { snapshot ->
-                snapshot.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val exceptionToLog = firestoreError ?: (error as? Exception)
-                if (exceptionToLog != null && auth.currentUser?.uid == userId) {
-                    handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                }
-                throw error
-            }
-    }
+    fun observeRooms(): Flow<List<StudioRoom>> = dao.observeRooms()
 
-    fun observeBookings(userId: String): Flow<List<Booking>> =
-        observeCollection(userId, "bookings", Booking::class.java)
+    fun observeEquipment(): Flow<List<EquipmentItem>> = dao.observeEquipment()
 
-    fun observeRooms(userId: String): Flow<List<StudioRoom>> =
-        observeCollection(userId, "rooms", StudioRoom::class.java)
+    fun observeClients(): Flow<List<ClientRecord>> = dao.observeClients()
 
-    fun observeEquipment(userId: String): Flow<List<EquipmentItem>> =
-        observeCollection(userId, "equipment", EquipmentItem::class.java)
-
-    fun observeClients(userId: String): Flow<List<ClientRecord>> =
-        observeCollection(userId, "clients", ClientRecord::class.java)
-
-    fun observeTransactions(userId: String): Flow<List<FinanceTransaction>> =
-        observeCollection(userId, "transactions", FinanceTransaction::class.java)
+    fun observeTransactions(): Flow<List<FinanceTransaction>> = dao.observeTransactions()
 
     // --- BOOKINGS ---
 
-    suspend fun createBooking(userId: String, booking: Booking): Result<Unit> {
-        var docPath = "users/$userId/bookings"
-        return try {
-            val uid = requireUserId(userId)
-            val title = booking.title.trim()
-            val clientName = booking.clientName.trim()
-            val roomName = booking.roomName.trim()
-            val dateText = booking.dateText.trim()
-            val timeSlot = booking.timeSlot.trim()
-            require(title.length in 1..100) { "Tên lịch hẹn phải từ 1–100 ký tự." }
-            require(clientName.length in 1..80) { "Tên khách hàng phải từ 1–80 ký tự." }
-            require(roomName.length in 1..80) { "Tên phòng studio phải từ 1–80 ký tự." }
-            require(dateText.length in 1..20) { "Ngày hẹn không hợp lệ." }
-            require(timeSlot.length in 1..30) { "Khung giờ không hợp lệ." }
-            require(booking.totalAmount in 0L..10_000_000_000L) { "Tổng chi phí không hợp lệ." }
-            require(booking.depositAmount in 0L..booking.totalAmount) { "Tiền cọc không được vượt quá tổng chi phí." }
-
-            val docRef = db.collection("users").document(uid).collection("bookings").document()
-            docPath = docRef.path
-            val payload = mapOf(
-                "userId" to uid,
-                "title" to title,
-                "clientName" to clientName,
-                "clientPhone" to booking.clientPhone.trim().take(30),
-                "roomName" to roomName,
-                "serviceType" to ServiceType.fromRaw(booking.serviceType).value,
-                "dateText" to dateText,
-                "timeSlot" to timeSlot,
-                "totalAmount" to booking.totalAmount,
-                "depositAmount" to booking.depositAmount,
-                "paymentStatus" to PaymentStatus.fromRaw(booking.paymentStatus).value,
-                "status" to BookingStatus.fromRaw(booking.status).value,
-                "notes" to booking.notes.trim().take(500),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            docRef.set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun createBooking(booking: Booking): Result<Unit> = runSafe {
+        val validated = validateAndSanitizeBooking(
+            booking = booking,
+            id = UUID.randomUUID().toString(),
+            createdAt = System.currentTimeMillis()
+        )
+        dao.insertBooking(validated)
     }
 
-    suspend fun updateBooking(userId: String, booking: Booking): Result<Unit> {
-        var docPath = "users/$userId/bookings/${booking.id}"
-        return try {
-            val uid = requireUserId(userId)
-            require(booking.id.isNotBlank()) { "Thiếu mã lịch hẹn để cập nhật." }
-            val title = booking.title.trim()
-            val clientName = booking.clientName.trim()
-            val roomName = booking.roomName.trim()
-            val dateText = booking.dateText.trim()
-            val timeSlot = booking.timeSlot.trim()
-            require(title.length in 1..100) { "Tên lịch hẹn phải từ 1–100 ký tự." }
-            require(clientName.length in 1..80) { "Tên khách hàng phải từ 1–80 ký tự." }
-            require(roomName.length in 1..80) { "Tên phòng studio phải từ 1–80 ký tự." }
-            require(dateText.length in 1..20) { "Ngày hẹn không hợp lệ." }
-            require(timeSlot.length in 1..30) { "Khung giờ không hợp lệ." }
-            require(booking.totalAmount in 0L..10_000_000_000L) { "Tổng chi phí không hợp lệ." }
-            require(booking.depositAmount in 0L..booking.totalAmount) { "Tiền cọc không được vượt quá tổng chi phí." }
-
-            val docRef = db.collection("users").document(uid).collection("bookings").document(booking.id)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "title" to title,
-                    "clientName" to clientName,
-                    "clientPhone" to booking.clientPhone.trim().take(30),
-                    "roomName" to roomName,
-                    "serviceType" to ServiceType.fromRaw(booking.serviceType).value,
-                    "dateText" to dateText,
-                    "timeSlot" to timeSlot,
-                    "totalAmount" to booking.totalAmount,
-                    "depositAmount" to booking.depositAmount,
-                    "paymentStatus" to PaymentStatus.fromRaw(booking.paymentStatus).value,
-                    "status" to BookingStatus.fromRaw(booking.status).value,
-                    "notes" to booking.notes.trim().take(500),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun updateBooking(booking: Booking): Result<Unit> = runSafe {
+        require(booking.id.isNotBlank()) { "Thiếu mã lịch hẹn để cập nhật." }
+        val now = System.currentTimeMillis()
+        val validated = validateAndSanitizeBooking(
+            booking = booking,
+            id = booking.id,
+            createdAt = booking.createdAt.takeIf { it > 0L } ?: now
+        ).copy(updatedAt = now)
+        dao.updateBooking(validated)
     }
 
-    suspend fun updateBookingStatus(userId: String, bookingId: String, status: BookingStatus): Result<Unit> {
-        var docPath = "users/$userId/bookings/$bookingId"
-        return try {
-            val uid = requireUserId(userId)
-            require(bookingId.isNotBlank()) { "Mã lịch hẹn không hợp lệ." }
-            val docRef = db.collection("users").document(uid).collection("bookings").document(bookingId)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "status" to status.value,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun updateBookingStatus(bookingId: String, status: BookingStatus): Result<Unit> = runSafe {
+        require(bookingId.isNotBlank()) { "Mã lịch hẹn không hợp lệ." }
+        dao.updateBookingStatus(bookingId, status.value, System.currentTimeMillis())
     }
 
-    suspend fun deleteBooking(userId: String, bookingId: String): Result<Unit> =
-        deleteDocument(userId, "bookings", bookingId)
+    suspend fun deleteBooking(bookingId: String): Result<Unit> = runSafe {
+        require(bookingId.isNotBlank()) { "Thiếu mã lịch hẹn để xoá." }
+        dao.deleteBookingById(bookingId)
+    }
+
+    private fun validateAndSanitizeBooking(
+        booking: Booking,
+        id: String,
+        createdAt: Long
+    ): Booking {
+        val title = booking.title.trim()
+        val clientName = booking.clientName.trim()
+        val roomName = booking.roomName.trim()
+        val dateText = booking.dateText.trim()
+        val timeSlot = booking.timeSlot.trim()
+        require(title.length in 1..100) { "Tên lịch hẹn phải từ 1–100 ký tự." }
+        require(clientName.length in 1..80) { "Tên khách hàng phải từ 1–80 ký tự." }
+        require(roomName.length in 1..80) { "Tên phòng studio phải từ 1–80 ký tự." }
+        require(dateText.length in 1..20) { "Ngày hẹn không hợp lệ." }
+        require(timeSlot.length in 1..30) { "Khung giờ không hợp lệ." }
+        require(booking.totalAmount in 0L..10_000_000_000L) { "Tổng chi phí không hợp lệ." }
+        require(booking.depositAmount in 0L..booking.totalAmount) { "Tiền cọc không được vượt quá tổng chi phí." }
+
+        val now = System.currentTimeMillis()
+        return booking.copy(
+            id = id,
+            title = title,
+            clientName = clientName,
+            clientPhone = booking.clientPhone.trim().take(30),
+            roomName = roomName,
+            serviceType = ServiceType.fromRaw(booking.serviceType).value,
+            dateText = dateText,
+            timeSlot = timeSlot,
+            paymentStatus = PaymentStatus.fromRaw(booking.paymentStatus).value,
+            status = BookingStatus.fromRaw(booking.status).value,
+            notes = booking.notes.trim().take(500),
+            createdAt = createdAt,
+            updatedAt = now
+        )
+    }
 
     // --- ROOMS ---
 
-    suspend fun createRoom(userId: String, room: StudioRoom): Result<Unit> {
-        var docPath = "users/$userId/rooms"
-        return try {
-            val uid = requireUserId(userId)
-            val name = room.name.trim()
-            require(name.length in 1..80) { "Tên phòng phải từ 1–80 ký tự." }
-            require(room.hourlyRate in 0L..1_000_000_000L) { "Giá thuê/giờ không hợp lệ." }
-            require(room.areaSqm in 0L..10_000L) { "Diện tích phòng không hợp lệ." }
-            val cleanAmenities = room.amenities.map { it.trim() }.filter { it.isNotEmpty() }.take(10)
+    suspend fun createRoom(room: StudioRoom): Result<Unit> = runSafe {
+        val now = System.currentTimeMillis()
+        dao.insertRoom(validateAndSanitizeRoom(room, UUID.randomUUID().toString(), now, now))
+    }
 
-            val docRef = db.collection("users").document(uid).collection("rooms").document()
-            docPath = docRef.path
-            val payload = mapOf(
-                "userId" to uid,
-                "name" to name,
-                "category" to RoomCategory.fromRaw(room.category).value,
-                "hourlyRate" to room.hourlyRate,
-                "areaSqm" to room.areaSqm,
-                "status" to RoomStatus.fromRaw(room.status).value,
-                "amenities" to cleanAmenities,
-                "notes" to room.notes.trim().take(500),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
+    suspend fun updateRoom(room: StudioRoom): Result<Unit> = runSafe {
+        require(room.id.isNotBlank()) { "Thiếu mã phòng." }
+        val now = System.currentTimeMillis()
+        dao.updateRoom(
+            validateAndSanitizeRoom(
+                room = room,
+                id = room.id,
+                createdAt = room.createdAt.takeIf { it > 0L } ?: now,
+                updatedAt = now
             )
-            docRef.set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
-        }
+        )
     }
 
-    suspend fun updateRoom(userId: String, room: StudioRoom): Result<Unit> {
-        var docPath = "users/$userId/rooms/${room.id}"
-        return try {
-            val uid = requireUserId(userId)
-            require(room.id.isNotBlank()) { "Thiếu mã phòng." }
-            val name = room.name.trim()
-            require(name.length in 1..80) { "Tên phòng phải từ 1–80 ký tự." }
-            require(room.hourlyRate in 0L..1_000_000_000L) { "Giá thuê/giờ không hợp lệ." }
-            require(room.areaSqm in 0L..10_000L) { "Diện tích phòng không hợp lệ." }
-            val cleanAmenities = room.amenities.map { it.trim() }.filter { it.isNotEmpty() }.take(10)
-
-            val docRef = db.collection("users").document(uid).collection("rooms").document(room.id)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "name" to name,
-                    "category" to RoomCategory.fromRaw(room.category).value,
-                    "hourlyRate" to room.hourlyRate,
-                    "areaSqm" to room.areaSqm,
-                    "status" to RoomStatus.fromRaw(room.status).value,
-                    "amenities" to cleanAmenities,
-                    "notes" to room.notes.trim().take(500),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun updateRoomStatus(roomId: String, status: RoomStatus): Result<Unit> = runSafe {
+        require(roomId.isNotBlank()) { "Mã phòng không hợp lệ." }
+        dao.updateRoomStatus(roomId, status.value, System.currentTimeMillis())
     }
 
-    suspend fun updateRoomStatus(userId: String, roomId: String, status: RoomStatus): Result<Unit> {
-        var docPath = "users/$userId/rooms/$roomId"
-        return try {
-            val uid = requireUserId(userId)
-            require(roomId.isNotBlank()) { "Mã phòng không hợp lệ." }
-            val docRef = db.collection("users").document(uid).collection("rooms").document(roomId)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "status" to status.value,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun deleteRoom(roomId: String): Result<Unit> = runSafe {
+        require(roomId.isNotBlank()) { "Thiếu mã phòng để xoá." }
+        dao.deleteRoomById(roomId)
     }
 
-    suspend fun deleteRoom(userId: String, roomId: String): Result<Unit> =
-        deleteDocument(userId, "rooms", roomId)
+    private fun validateAndSanitizeRoom(
+        room: StudioRoom,
+        id: String,
+        createdAt: Long,
+        updatedAt: Long
+    ): StudioRoom {
+        val name = room.name.trim()
+        require(name.length in 1..80) { "Tên phòng phải từ 1–80 ký tự." }
+        require(room.hourlyRate in 0L..1_000_000_000L) { "Giá thuê/giờ không hợp lệ." }
+        require(room.areaSqm in 0L..10_000L) { "Diện tích phòng không hợp lệ." }
+        val cleanAmenities = room.amenities.map { it.trim() }.filter { it.isNotEmpty() }.take(10)
+
+        return room.copy(
+            id = id,
+            name = name,
+            category = RoomCategory.fromRaw(room.category).value,
+            status = RoomStatus.fromRaw(room.status).value,
+            amenities = cleanAmenities,
+            notes = room.notes.trim().take(500),
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
+    }
 
     // --- EQUIPMENT ---
 
-    suspend fun createEquipment(userId: String, item: EquipmentItem): Result<Unit> {
-        var docPath = "users/$userId/equipment"
-        return try {
-            val uid = requireUserId(userId)
-            val name = item.name.trim()
-            require(name.length in 1..80) { "Tên thiết bị phải từ 1–80 ký tự." }
-            require(item.dailyRate in 0L..1_000_000_000L) { "Giá thuê thiết bị không hợp lệ." }
-            require(item.quantity in 1L..1_000L) { "Số lượng phải từ 1 đến 1000." }
+    suspend fun createEquipment(item: EquipmentItem): Result<Unit> = runSafe {
+        val now = System.currentTimeMillis()
+        dao.insertEquipment(validateAndSanitizeEquipment(item, UUID.randomUUID().toString(), now, now))
+    }
 
-            val docRef = db.collection("users").document(uid).collection("equipment").document()
-            docPath = docRef.path
-            val payload = mapOf(
-                "userId" to uid,
-                "name" to name,
-                "category" to EquipmentCategory.fromRaw(item.category).value,
-                "serialCode" to item.serialCode.trim().take(40),
-                "dailyRate" to item.dailyRate,
-                "quantity" to item.quantity,
-                "status" to EquipmentStatus.fromRaw(item.status).value,
-                "notes" to item.notes.trim().take(500),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
+    suspend fun updateEquipment(item: EquipmentItem): Result<Unit> = runSafe {
+        require(item.id.isNotBlank()) { "Thiếu mã thiết bị." }
+        val now = System.currentTimeMillis()
+        dao.updateEquipment(
+            validateAndSanitizeEquipment(
+                item = item,
+                id = item.id,
+                createdAt = item.createdAt.takeIf { it > 0L } ?: now,
+                updatedAt = now
             )
-            docRef.set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
-        }
+        )
     }
 
-    suspend fun updateEquipment(userId: String, item: EquipmentItem): Result<Unit> {
-        var docPath = "users/$userId/equipment/${item.id}"
-        return try {
-            val uid = requireUserId(userId)
-            require(item.id.isNotBlank()) { "Thiếu mã thiết bị." }
-            val name = item.name.trim()
-            require(name.length in 1..80) { "Tên thiết bị phải từ 1–80 ký tự." }
-            require(item.dailyRate in 0L..1_000_000_000L) { "Giá thuê thiết bị không hợp lệ." }
-            require(item.quantity in 1L..1_000L) { "Số lượng phải từ 1 đến 1000." }
-
-            val docRef = db.collection("users").document(uid).collection("equipment").document(item.id)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "name" to name,
-                    "category" to EquipmentCategory.fromRaw(item.category).value,
-                    "serialCode" to item.serialCode.trim().take(40),
-                    "dailyRate" to item.dailyRate,
-                    "quantity" to item.quantity,
-                    "status" to EquipmentStatus.fromRaw(item.status).value,
-                    "notes" to item.notes.trim().take(500),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun updateEquipmentStatus(equipmentId: String, status: EquipmentStatus): Result<Unit> = runSafe {
+        require(equipmentId.isNotBlank()) { "Mã thiết bị không hợp lệ." }
+        dao.updateEquipmentStatus(equipmentId, status.value, System.currentTimeMillis())
     }
 
-    suspend fun updateEquipmentStatus(userId: String, equipmentId: String, status: EquipmentStatus): Result<Unit> {
-        var docPath = "users/$userId/equipment/$equipmentId"
-        return try {
-            val uid = requireUserId(userId)
-            require(equipmentId.isNotBlank()) { "Mã thiết bị không hợp lệ." }
-            val docRef = db.collection("users").document(uid).collection("equipment").document(equipmentId)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "status" to status.value,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun deleteEquipment(equipmentId: String): Result<Unit> = runSafe {
+        require(equipmentId.isNotBlank()) { "Thiếu mã thiết bị để xoá." }
+        dao.deleteEquipmentById(equipmentId)
     }
 
-    suspend fun deleteEquipment(userId: String, equipmentId: String): Result<Unit> =
-        deleteDocument(userId, "equipment", equipmentId)
+    private fun validateAndSanitizeEquipment(
+        item: EquipmentItem,
+        id: String,
+        createdAt: Long,
+        updatedAt: Long
+    ): EquipmentItem {
+        val name = item.name.trim()
+        require(name.length in 1..80) { "Tên thiết bị phải từ 1–80 ký tự." }
+        require(item.dailyRate in 0L..1_000_000_000L) { "Giá thuê thiết bị không hợp lệ." }
+        require(item.quantity in 1L..1_000L) { "Số lượng phải từ 1 đến 1000." }
+
+        return item.copy(
+            id = id,
+            name = name,
+            category = EquipmentCategory.fromRaw(item.category).value,
+            serialCode = item.serialCode.trim().take(40),
+            status = EquipmentStatus.fromRaw(item.status).value,
+            notes = item.notes.trim().take(500),
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
+    }
 
     // --- CLIENTS ---
 
-    suspend fun createClient(userId: String, client: ClientRecord): Result<Unit> {
-        var docPath = "users/$userId/clients"
-        return try {
-            val uid = requireUserId(userId)
-            val name = client.name.trim()
-            require(name.length in 1..80) { "Tên khách hàng phải từ 1–80 ký tự." }
+    suspend fun createClient(client: ClientRecord): Result<Unit> = runSafe {
+        val now = System.currentTimeMillis()
+        dao.insertClient(validateAndSanitizeClient(client, UUID.randomUUID().toString(), now, now))
+    }
 
-            val docRef = db.collection("users").document(uid).collection("clients").document()
-            docPath = docRef.path
-            val payload = mapOf(
-                "userId" to uid,
-                "name" to name,
-                "phone" to client.phone.trim().take(30),
-                "email" to client.email.trim().take(120),
-                "tier" to ClientTier.fromRaw(client.tier).value,
-                "notes" to client.notes.trim().take(500),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
+    suspend fun updateClient(client: ClientRecord): Result<Unit> = runSafe {
+        require(client.id.isNotBlank()) { "Thiếu mã khách hàng." }
+        val now = System.currentTimeMillis()
+        dao.updateClient(
+            validateAndSanitizeClient(
+                client = client,
+                id = client.id,
+                createdAt = client.createdAt.takeIf { it > 0L } ?: now,
+                updatedAt = now
             )
-            docRef.set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
-        }
+        )
     }
 
-    suspend fun updateClient(userId: String, client: ClientRecord): Result<Unit> {
-        var docPath = "users/$userId/clients/${client.id}"
-        return try {
-            val uid = requireUserId(userId)
-            require(client.id.isNotBlank()) { "Thiếu mã khách hàng." }
-            val name = client.name.trim()
-            require(name.length in 1..80) { "Tên khách hàng phải từ 1–80 ký tự." }
-
-            val docRef = db.collection("users").document(uid).collection("clients").document(client.id)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "name" to name,
-                    "phone" to client.phone.trim().take(30),
-                    "email" to client.email.trim().take(120),
-                    "tier" to ClientTier.fromRaw(client.tier).value,
-                    "notes" to client.notes.trim().take(500),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun deleteClient(clientId: String): Result<Unit> = runSafe {
+        require(clientId.isNotBlank()) { "Thiếu mã khách hàng để xoá." }
+        dao.deleteClientById(clientId)
     }
 
-    suspend fun deleteClient(userId: String, clientId: String): Result<Unit> =
-        deleteDocument(userId, "clients", clientId)
+    private fun validateAndSanitizeClient(
+        client: ClientRecord,
+        id: String,
+        createdAt: Long,
+        updatedAt: Long
+    ): ClientRecord {
+        val name = client.name.trim()
+        require(name.length in 1..80) { "Tên khách hàng phải từ 1–80 ký tự." }
+
+        return client.copy(
+            id = id,
+            name = name,
+            phone = client.phone.trim().take(30),
+            email = client.email.trim().take(120),
+            tier = ClientTier.fromRaw(client.tier).value,
+            notes = client.notes.trim().take(500),
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
+    }
 
     // --- TRANSACTIONS ---
 
-    suspend fun createTransaction(userId: String, transaction: FinanceTransaction): Result<Unit> {
-        var docPath = "users/$userId/transactions"
-        return try {
-            val uid = requireUserId(userId)
-            val title = transaction.title.trim()
-            val dateText = transaction.dateText.trim()
-            require(title.length in 1..100) { "Nội dung thu chi phải từ 1–100 ký tự." }
-            require(transaction.amount in 1L..10_000_000_000L) { "Số tiền phải lớn hơn 0." }
-            require(dateText.length in 1..20) { "Ngày giao dịch không hợp lệ." }
-
-            val docRef = db.collection("users").document(uid).collection("transactions").document()
-            docPath = docRef.path
-            val payload = mapOf(
-                "userId" to uid,
-                "title" to title,
-                "type" to TransactionType.fromRaw(transaction.type).value,
-                "category" to TransactionCategory.fromRaw(transaction.category).value,
-                "amount" to transaction.amount,
-                "dateText" to dateText,
-                "notes" to transaction.notes.trim().take(500),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
+    suspend fun createTransaction(transaction: FinanceTransaction): Result<Unit> = runSafe {
+        val now = System.currentTimeMillis()
+        dao.insertTransaction(
+            validateAndSanitizeTransaction(
+                transaction = transaction,
+                id = UUID.randomUUID().toString(),
+                createdAt = now,
+                updatedAt = now
             )
-            docRef.set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
-        }
+        )
     }
 
-    suspend fun updateTransaction(userId: String, transaction: FinanceTransaction): Result<Unit> {
-        var docPath = "users/$userId/transactions/${transaction.id}"
-        return try {
-            val uid = requireUserId(userId)
-            require(transaction.id.isNotBlank()) { "Thiếu mã giao dịch." }
-            val title = transaction.title.trim()
-            val dateText = transaction.dateText.trim()
-            require(title.length in 1..100) { "Nội dung thu chi phải từ 1–100 ký tự." }
-            require(transaction.amount in 1L..10_000_000_000L) { "Số tiền phải lớn hơn 0." }
-            require(dateText.length in 1..20) { "Ngày giao dịch không hợp lệ." }
-
-            val docRef = db.collection("users").document(uid).collection("transactions").document(transaction.id)
-            docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "title" to title,
-                    "type" to TransactionType.fromRaw(transaction.type).value,
-                    "category" to TransactionCategory.fromRaw(transaction.category).value,
-                    "amount" to transaction.amount,
-                    "dateText" to dateText,
-                    "notes" to transaction.notes.trim().take(500),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun updateTransaction(transaction: FinanceTransaction): Result<Unit> = runSafe {
+        require(transaction.id.isNotBlank()) { "Thiếu mã giao dịch." }
+        val now = System.currentTimeMillis()
+        dao.updateTransaction(
+            validateAndSanitizeTransaction(
+                transaction = transaction,
+                id = transaction.id,
+                createdAt = transaction.createdAt.takeIf { it > 0L } ?: now,
+                updatedAt = now
+            )
+        )
     }
 
-    suspend fun deleteTransaction(userId: String, transactionId: String): Result<Unit> =
-        deleteDocument(userId, "transactions", transactionId)
+    suspend fun deleteTransaction(transactionId: String): Result<Unit> = runSafe {
+        require(transactionId.isNotBlank()) { "Thiếu mã giao dịch để xoá." }
+        dao.deleteTransactionById(transactionId)
+    }
 
-    private suspend fun deleteDocument(
-        userId: String,
-        collectionName: String,
-        documentId: String
-    ): Result<Unit> {
-        var docPath = "users/$userId/$collectionName/$documentId"
-        return try {
-            val uid = requireUserId(userId)
-            require(documentId.isNotBlank()) { "Thiếu mã tài liệu để xoá." }
-            val docRef = db.collection("users").document(uid).collection(collectionName).document(documentId)
-            docPath = docRef.path
-            docRef.delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
-            Result.failure(e)
-        }
+    private fun validateAndSanitizeTransaction(
+        transaction: FinanceTransaction,
+        id: String,
+        createdAt: Long,
+        updatedAt: Long
+    ): FinanceTransaction {
+        val title = transaction.title.trim()
+        val dateText = transaction.dateText.trim()
+        require(title.length in 1..100) { "Nội dung thu chi phải từ 1–100 ký tự." }
+        require(transaction.amount in 1L..10_000_000_000L) { "Số tiền phải lớn hơn 0." }
+        require(dateText.length in 1..20) { "Ngày giao dịch không hợp lệ." }
+
+        return transaction.copy(
+            id = id,
+            title = title,
+            type = TransactionType.fromRaw(transaction.type).value,
+            category = TransactionCategory.fromRaw(transaction.category).value,
+            dateText = dateText,
+            notes = transaction.notes.trim().take(500),
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
+    }
+
+    private inline fun runSafe(block: () -> Unit): Result<Unit> = try {
+        block()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 }

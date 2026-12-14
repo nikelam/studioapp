@@ -68,7 +68,6 @@ import com.example.ui.theme.StudioSky
 
 @Composable
 fun OverviewScreen(
-    displayName: String,
     summary: DashboardSummary,
     bookingsState: UiState<List<Booking>>,
     roomsState: UiState<List<StudioRoom>>,
@@ -140,7 +139,7 @@ fun OverviewScreen(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Xin chào, ${displayName.ifBlank { "Quản lý Studio" }}",
+                            text = "Xin chào, StudioFlow",
                             style = MaterialTheme.typography.headlineSmall,
                             color = Color.White,
                             maxLines = 1,

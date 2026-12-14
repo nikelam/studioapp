@@ -17,8 +17,6 @@ import com.example.data.model.TransactionCategory
 import com.example.data.model.TransactionType
 import com.example.data.model.UiState
 import com.example.data.repository.StudioRepository
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -35,26 +33,20 @@ import java.util.Date
 import java.util.Locale
 
 class StudioViewModel(
-    private val repository: StudioRepository,
-    private val currentUserId: String
+    private val repository: StudioRepository
 ) : ViewModel() {
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
     private fun <T> Flow<List<T>>.toUiStateFlow(
-        tagName: String,
-        sortSelector: (List<T>) -> List<T>
+        tagName: String
     ): StateFlow<UiState<List<T>>> =
-        this.map<List<T>, UiState<List<T>>> { UiState.Success(sortSelector(it)) }
+        this.map<List<T>, UiState<List<T>>> { UiState.Success(it) }
             .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing $tagName", rootError)
-                emit(UiState.Error(rootError.localizedMessage ?: "Không thể tải dữ liệu $tagName"))
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Error observing $tagName", error)
+                emit(UiState.Error(error.localizedMessage ?: "Không thể tải dữ liệu $tagName"))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -63,29 +55,19 @@ class StudioViewModel(
             )
 
     val bookingsState: StateFlow<UiState<List<Booking>>> =
-        repository.observeBookings(currentUserId).toUiStateFlow("bookings") { list ->
-            list.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-        }
+        repository.observeBookings().toUiStateFlow("bookings")
 
     val roomsState: StateFlow<UiState<List<StudioRoom>>> =
-        repository.observeRooms(currentUserId).toUiStateFlow("rooms") { list ->
-            list.sortedBy { it.name.lowercase(Locale.getDefault()) }
-        }
+        repository.observeRooms().toUiStateFlow("rooms")
 
     val equipmentState: StateFlow<UiState<List<EquipmentItem>>> =
-        repository.observeEquipment(currentUserId).toUiStateFlow("equipment") { list ->
-            list.sortedBy { it.name.lowercase(Locale.getDefault()) }
-        }
+        repository.observeEquipment().toUiStateFlow("equipment")
 
     val clientsState: StateFlow<UiState<List<ClientRecord>>> =
-        repository.observeClients(currentUserId).toUiStateFlow("clients") { list ->
-            list.sortedBy { it.name.lowercase(Locale.getDefault()) }
-        }
+        repository.observeClients().toUiStateFlow("clients")
 
     val transactionsState: StateFlow<UiState<List<FinanceTransaction>>> =
-        repository.observeTransactions(currentUserId).toUiStateFlow("transactions") { list ->
-            list.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-        }
+        repository.observeTransactions().toUiStateFlow("transactions")
 
     val dashboardSummary: StateFlow<DashboardSummary> = combine(
         bookingsState,
@@ -158,9 +140,9 @@ class StudioViewModel(
     fun saveBooking(booking: Booking, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             val res = if (booking.id.isBlank()) {
-                repository.createBooking(currentUserId, booking)
+                repository.createBooking(booking)
             } else {
-                repository.updateBooking(currentUserId, booking)
+                repository.updateBooking(booking)
             }
             if (res.isSuccess) {
                 _events.tryEmit(if (booking.id.isBlank()) "Đã tạo lịch hẹn mới" else "Đã cập nhật lịch hẹn")
@@ -173,7 +155,7 @@ class StudioViewModel(
 
     fun updateBookingStatus(bookingId: String, status: BookingStatus) {
         launchResult("Đã chuyển trạng thái: ${status.labelVi}") {
-            repository.updateBookingStatus(currentUserId, bookingId, status)
+            repository.updateBookingStatus(bookingId, status)
         }
     }
 
@@ -203,22 +185,22 @@ class StudioViewModel(
             notes = "Khách: ${booking.clientName} • Phòng: ${booking.roomName}".take(500)
         )
         launchResult("Đã ghi nhận khoản thu vào sổ tài chính") {
-            repository.createTransaction(currentUserId, tx)
+            repository.createTransaction(tx)
         }
     }
 
     fun deleteBooking(bookingId: String) {
         launchResult("Đã xoá lịch hẹn") {
-            repository.deleteBooking(currentUserId, bookingId)
+            repository.deleteBooking(bookingId)
         }
     }
 
     fun saveRoom(room: StudioRoom, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             val res = if (room.id.isBlank()) {
-                repository.createRoom(currentUserId, room)
+                repository.createRoom(room)
             } else {
-                repository.updateRoom(currentUserId, room)
+                repository.updateRoom(room)
             }
             if (res.isSuccess) {
                 _events.tryEmit(if (room.id.isBlank()) "Đã thêm phòng studio mới" else "Đã cập nhật thông tin phòng")
@@ -231,22 +213,22 @@ class StudioViewModel(
 
     fun updateRoomStatus(roomId: String, status: RoomStatus) {
         launchResult("Phòng chuyển sang: ${status.labelVi}") {
-            repository.updateRoomStatus(currentUserId, roomId, status)
+            repository.updateRoomStatus(roomId, status)
         }
     }
 
     fun deleteRoom(roomId: String) {
         launchResult("Đã xoá phòng studio") {
-            repository.deleteRoom(currentUserId, roomId)
+            repository.deleteRoom(roomId)
         }
     }
 
     fun saveEquipment(item: EquipmentItem, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             val res = if (item.id.isBlank()) {
-                repository.createEquipment(currentUserId, item)
+                repository.createEquipment(item)
             } else {
-                repository.updateEquipment(currentUserId, item)
+                repository.updateEquipment(item)
             }
             if (res.isSuccess) {
                 _events.tryEmit(if (item.id.isBlank()) "Đã thêm thiết bị mới" else "Đã cập nhật thiết bị")
@@ -259,22 +241,22 @@ class StudioViewModel(
 
     fun updateEquipmentStatus(equipmentId: String, status: EquipmentStatus) {
         launchResult("Thiết bị: ${status.labelVi}") {
-            repository.updateEquipmentStatus(currentUserId, equipmentId, status)
+            repository.updateEquipmentStatus(equipmentId, status)
         }
     }
 
     fun deleteEquipment(equipmentId: String) {
         launchResult("Đã xoá thiết bị") {
-            repository.deleteEquipment(currentUserId, equipmentId)
+            repository.deleteEquipment(equipmentId)
         }
     }
 
     fun saveClient(client: ClientRecord, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             val res = if (client.id.isBlank()) {
-                repository.createClient(currentUserId, client)
+                repository.createClient(client)
             } else {
-                repository.updateClient(currentUserId, client)
+                repository.updateClient(client)
             }
             if (res.isSuccess) {
                 _events.tryEmit(if (client.id.isBlank()) "Đã thêm khách hàng mới" else "Đã cập nhật hồ sơ khách hàng")
@@ -287,16 +269,16 @@ class StudioViewModel(
 
     fun deleteClient(clientId: String) {
         launchResult("Đã xoá khách hàng") {
-            repository.deleteClient(currentUserId, clientId)
+            repository.deleteClient(clientId)
         }
     }
 
     fun saveTransaction(tx: FinanceTransaction, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             val res = if (tx.id.isBlank()) {
-                repository.createTransaction(currentUserId, tx)
+                repository.createTransaction(tx)
             } else {
-                repository.updateTransaction(currentUserId, tx)
+                repository.updateTransaction(tx)
             }
             if (res.isSuccess) {
                 _events.tryEmit(if (tx.id.isBlank()) "Đã ghi nhận giao dịch mới" else "Đã cập nhật giao dịch")
@@ -309,7 +291,7 @@ class StudioViewModel(
 
     fun deleteTransaction(txId: String) {
         launchResult("Đã xoá giao dịch") {
-            repository.deleteTransaction(currentUserId, txId)
+            repository.deleteTransaction(txId)
         }
     }
 
